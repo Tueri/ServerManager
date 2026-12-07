@@ -81,7 +81,7 @@ internal static class DiscordTransportSmoke
         await AnonymousSafeSummaryAndCapacity();
         await RaidCoordinatePrivacy();
         await OperatorSummariesAndLimits();
-        await AssemblyDiagnosticCards();
+        await DetectorDiagnosticCards();
         await ConnectionRejectionIdentityDisplay();
         await ExplicitWebhookTestRouting();
         await QueueAndStop();
@@ -405,6 +405,9 @@ internal static class DiscordTransportSmoke
                         anonymous ? "Security finding" : "validation.required\\_plugin\\_missing",
                         "Detection keeps its finding without a client-report suffix.");
                     if (index == 3) Check(((string)card["description"]!).Contains("Ban-list update call completed"), "Response success remains visible after detection.");
+                    if (index == 2 || index == 3)
+                        Check((int?)card["color"] == (index == 2 ? 0xF1C40F : 0xED4245),
+                            "A finding and its response remain visually distinct.");
                     if (index == 4) Check(((string)card["description"]!).Contains("Ban list update failed"), "Distinct response failure remains visible after success.");
                     if (index == 5) Check(((string)card["description"]!).Contains("observe only"), "Observed character data is not presented as rejected.");
                     if (index == 6) Check(((string)card["title"]!).StartsWith("Character save rejected", StringComparison.Ordinal) &&
@@ -1986,7 +1989,7 @@ internal static class DiscordTransportSmoke
         return settings;
     }
 
-    private static async Task AssemblyDiagnosticCards()
+    private static async Task DetectorDiagnosticCards()
     {
         foreach (bool anonymous in new[] { false, true })
         using (FakeHandler handler = new FakeHandler())
@@ -1994,39 +1997,44 @@ internal static class DiscordTransportSmoke
         using (DiscordWebhooks webhooks = new DiscordWebhooks(anonymous
             ? AnonymousSettings("Guest", "security.detection") : Settings("security.detection"), http, delegate { }))
         {
-            string[] evidence = { "AssemblyInspectionIncomplete", "AssemblyDetectorUnavailable", "AssemblyDetectorUnavailable", "AssemblyInspectionIncomplete" };
+            string[] evidence = { "AssemblyInspectionIncomplete", "AssemblyDetectorUnavailable", "AssemblyDetectorUnavailable",
+                "AssemblyInspectionIncomplete", "ProcessDetectorUnsupported", "ProcessDetectorUnavailable" };
             string[] details = {
                 "stage=types;assembly=YamlDotNet;exception=ReflectionTypeLoadException",
                 "stage=subscribe;assembly=unknown;exception=InvalidOperationException",
                 "stage=enumerate;assembly=unknown;exception=NotSupportedException",
-                "stage=types;assembly=C:\\PRIVATE_PATH\\plugin.dll;exception=TypeLoadException;message=PRIVATE_EXCEPTION"
+                "stage=types;assembly=C:\\PRIVATE_PATH\\plugin.dll;exception=TypeLoadException;message=PRIVATE_EXCEPTION",
+                "PRIVATE_EXCEPTION", "PRIVATE_EXCEPTION"
             };
             for (int index = 0; index < evidence.Length; ++index)
             {
                 var value = AnonymousEvent("security.detection");
                 value.Fields["evidence"] = evidence[index]; value.Fields["detail"] = details[index];
                 value.Fields["response"] = "Log"; value.Fields["outcome"] = "diagnostic";
-                value.Fields["reason_code"] = "assembly_fixture_" + index;
-                Check(webhooks.Enqueue(value), "Assembly diagnostic card is admitted as a log-only security event.");
+                value.Fields["reason_code"] = "detector_fixture_" + index;
+                Check(webhooks.Enqueue(value), "Detector diagnostic card is admitted as a log-only security event.");
             }
             Task run = webhooks.RunAsync(CancellationToken.None);
             await webhooks.StopAsync(TimeSpan.FromSeconds(3)); await run;
             Check(handler.Requests.Count == evidence.Length, "Each diagnostic is sent exactly once by the fake HTTP transport.");
-            string[] labels = { "Assembly inspection incomplete (partial; log only)",
-                "Assembly-load monitoring unavailable (log only)", "Assembly enumeration unavailable (log only)",
-                "Assembly inspection incomplete (partial; log only)" };
+            string[] labels = { "could not fully inspect", "could not monitor newly loaded assemblies",
+                "could not list loaded assemblies", "could not fully inspect", "only supported on Windows",
+                "could not complete the scan for external programs" };
             for (int index = 0; index < evidence.Length; ++index)
             {
                 string body = handler.Requests[index].Body!;
-                string description = ((string)JObject.Parse(body)["embeds"]![0]!["description"]!)
-                    .Replace("\\(", "(").Replace("\\)", ")");
-                Check(description.Contains(labels[index]), "Assembly diagnostic labels distinguish partial inspection from infrastructure failure.");
+                JObject card = (JObject)JObject.Parse(body)["embeds"]![0]!;
+                string description = (string)card["description"]!;
+                Check(((string)card["title"]!).StartsWith("Security diagnostic — ", StringComparison.Ordinal) &&
+                    (int?)card["color"] == 0x3498DB && description.Contains("No action was taken"),
+                    "A check failure is not presented as a security finding or enforcement action.");
+                Check(description.Contains(labels[index]), "Diagnostics distinguish incomplete, failed and unsupported checks.");
                 Check(!body.Contains("PRIVATE_PATH") && !body.Contains("PRIVATE_EXCEPTION"), "Webhook summaries never copy invalid path/message fields.");
                 if (anonymous)
                     Check(!body.Contains("YamlDotNet") && !body.Contains("ReflectionTypeLoadException") && !body.Contains("Stage:"),
                         "Anonymous diagnostics show only the safe finite label, not assembly context.");
                 else if (index == 0)
-                    Check(body.Contains("Stage: types; assembly: YamlDotNet; exception: ReflectionTypeLoadException"),
+                    Check(body.Contains("inspect YamlDotNet") && body.Contains("Stage: types · ReflectionTypeLoadException"),
                         "Private diagnostic summaries show validated stage, simple assembly name and exception type.");
             }
         }
@@ -2333,8 +2341,8 @@ internal static class DiscordTransportSmoke
             Task running = webhooks.RunAsync(CancellationToken.None);
             await webhooks.StopAsync(TimeSpan.FromSeconds(3)); await running;
             string unverifiedBody = JObject.Parse(handler.Requests[0].Body!).ToString();
-            Check(unverifiedBody.Contains("Steam ID: 76561198000000001 (unverified)") &&
-                unverifiedBody.Contains("(unverified)") && !unverifiedBody.Contains("@everyone"),
+            Check(unverifiedBody.Contains("Reported Steam ID: 76561198000000001") &&
+                unverifiedBody.IndexOf("unverified", StringComparison.OrdinalIgnoreCase) >= 0 && !unverifiedBody.Contains("@everyone"),
                 "Unverified identities remain explicitly labelled, mention-safe display claims without changing repeat limits.");
             string body = handler.Requests[1].Body!;
             Check(!body.Contains("PRIVATE") && !body.Contains("192.0.2.42"),
@@ -2420,7 +2428,7 @@ internal static class DiscordTransportSmoke
                 value.Fields["identity_status"] = item.Status;
                 value.Fields["character"] = item.Name;
                 value.Fields["account_id"] = item.Id;
-                value.Fields["plugin_details"] = "PRIVATE_PLUGIN_DETAIL " + item.Name + " " + item.Id;
+                value.Fields["plugin_details"] = "Mod requirements not met\n\nVersion mismatch\n• PRIVATE_PLUGIN_DETAIL @everyone";
                 value.Fields["message"] = "PRIVATE_RAW_MESSAGE " + item.Name + " " + item.Id;
                 value.Actor = new ServerManagerActor("RAW_ACTOR_ID", "Trusted Player", "player")
                     { PlayerAccountId = account };
@@ -2432,6 +2440,7 @@ internal static class DiscordTransportSmoke
                 string title = (string)embed["title"]!;
                 string description = (string?)embed["description"] ?? "";
                 string body = payload.ToString();
+                Check((int?)embed["color"] == 0xE67E22, "Rejections are distinct from security findings.");
                 Check(((JArray)payload["allowed_mentions"]!["parse"]!).Count == 0 &&
                     !title.Contains("@everyone") && !title.Contains("\n") && !title.Contains("\u202e") && title.Length <= 256,
                     "Connection names preserve mention protection, single-line layout and bounds.");
@@ -2446,13 +2455,15 @@ internal static class DiscordTransportSmoke
                 }
                 else
                 {
+                    Check(description.Contains("Mod requirements not met\n\nVersion mismatch\n• PRIVATE\\_PLUGIN\\_DETAIL @\u200beveryone") &&
+                        !description.Contains("validation."), "Grouped summaries preserve lines and mention protection without raw reason codes.");
                     Check(title.Replace("\\", "") == "Connection rejected — " + item.Expected,
                         "Rejection subject distinguishes authenticated actor, unverified claim and unknown status: " + item.Status);
                     Check(description.Contains("Steam ID:") == item.ShowId,
                         "Only recognized identity status plus canonical Steam account permits ID disclosure.");
                     if (item.ShowId)
-                        Check(description.StartsWith("Steam ID: 76561198000000001" +
-                            (item.Status == "unverified" ? " (unverified)" : "") + "\n", StringComparison.Ordinal),
+                        Check(description.StartsWith((item.Status == "unverified" ? "Reported " : "") +
+                            "Steam ID: 76561198000000001\n", StringComparison.Ordinal),
                             "Steam account display retains its actual authentication label before rejection details.");
                     if (item.Status != "authenticated")
                         Check(!title.Contains("Trusted Player"), "Unverified subject never promotes a conflicting actor name.");

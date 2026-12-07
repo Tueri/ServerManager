@@ -17,6 +17,7 @@ namespace ServerManager
     ///     int32 + UTF-8 identity (plugin GUID or patcher identity SHA-256)
     ///     int32 + UTF-8 display name
     ///     32 raw SHA-256 bytes
+    ///     v4: int32 + UTF-8 reported version (empty if unknown; diagnostic only)
     ///
     /// Location is intentionally absent. No BinaryReader.ReadString call is
     /// used, so every allocation is bounded before it occurs.
@@ -31,7 +32,10 @@ namespace ServerManager
             (byte)'F'
         };
 
-        public const int WireSchemaVersion = 3;
+        // v3 has the same identities, module kinds and hashes. Reading it
+        // without a version does not relax any admission checks.
+        private const int VersionlessSchema = 3;
+        public const int WireSchemaVersion = 4;
 
         public static IntegrityManifestEncodeResult TryEncode(
             IntegrityManifest? manifest)
@@ -146,6 +150,7 @@ namespace ServerManager
                         WriteString(stream, name);
                         byte[] hashBytes = IntegrityCanonical.HexToBytes(sha256);
                         stream.Write(hashBytes, 0, hashBytes.Length);
+                        WriteString(stream, IntegrityManifestEntry.DiagnosticVersion(entry.LocalVersion));
 
                         if (stream.Length > limits.MaxPayloadBytes)
                         {
@@ -238,14 +243,14 @@ namespace ServerManager
                         "Manifest payload does not contain a schema version."));
             }
 
-            if (schemaVersion != WireSchemaVersion)
+            if (schemaVersion != VersionlessSchema && schemaVersion != WireSchemaVersion)
             {
                 return DecodeFailed(
                     IntegrityCanonical.Error(
                         IntegrityDiagnosticCodes.WireUnsupportedSchema,
                         "Manifest schema " +
                         schemaVersion +
-                        " is unsupported; expected " +
+                        " is unsupported; expected " + VersionlessSchema + " or " +
                         WireSchemaVersion +
                         "."));
             }
@@ -329,6 +334,17 @@ namespace ServerManager
                             kind));
                 }
 
+                string version = string.Empty;
+                if (schemaVersion != VersionlessSchema &&
+                    (!reader.TryReadString(IntegrityManifestEntry.MaxVersionBytes, out version, out readError) ||
+                     version != IntegrityManifestEntry.DiagnosticVersion(version)))
+                {
+                    return DecodeFailed(IntegrityCanonical.Error(
+                        IntegrityDiagnosticCodes.WireMalformed,
+                        "Manifest entry " + index + " has an invalid reported version.",
+                        string.Empty, kind));
+                }
+
                 IntegrityDiagnostic diagnostic;
                 string pluginGuid;
                 string name;
@@ -402,7 +418,8 @@ namespace ServerManager
                         name,
                         IntegrityCanonical.ToLowerHex(rawHash),
                         limits,
-                        kind));
+                        kind,
+                        version));
             }
 
             if (reader.Remaining != 0)

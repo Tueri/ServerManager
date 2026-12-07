@@ -90,7 +90,7 @@ function Invoke-ConnectionAudit {
         [string]$Source = 'server_observed',
         [string]$IdentityStatus = 'authenticated',
         [string]$Detail = 'ExampleMod expected SHA A; received SHA B',
-        [string]$Plugins = 'ExampleMod (example.mod): hash_not_allowed'
+        [string]$Plugins = "Mod requirements not met`n`nDisallowed mods (1)`n• ExampleMod"
     )
     $script:recordConnection.Invoke($null, [object[]]@($Account, $Character, $Category,
         $Stage, $Reason, $Source, $IdentityStatus, $Detail, $Plugins)) | Out-Null
@@ -157,7 +157,8 @@ try {
     Assert-True ($connection.Kind -eq 'connection.rejected' -and $connection.Reliability -eq 'authoritative' -and
         $connection.Fields['identity_status'] -eq 'authenticated' -and
         $connection.Fields['reason_code'] -eq 'validation.hash_not_allowed' -and
-        $connection.Fields['plugin_details'].Contains('ExampleMod') -and
+        $connection.Fields['plugin_details'].Contains("`n• ExampleMod") -and
+        -not $connection.Fields['message'].Contains("`n") -and
         $connection.Fields['message'].Contains('expected SHA A; received SHA B')) 'Connection audit lost the actual decision or bounded mismatch evidence.'
     Invoke-ConnectionAudit -IdentityStatus 'unverified'
     Assert-True ($queue.ToArray()[1].Actor.Kind -eq 'unverified_peer') 'Pre-authentication identity was represented as authenticated.'

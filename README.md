@@ -60,6 +60,8 @@ In `discord.yml`, enable only what you need. The generated examples start disabl
 - **Game → Discord:** Create a webhook in the destination channel and paste its URL into a route. For a public feed, select `events: [player.connection]`: all remote joins and leaves, no Steam IDs by default. For an admin feed, use `events: [player.first_join]` and `include_steam_id: true`. “First” means a new **server character**, not a new Steam account. You don't need a bot for either feed.
 - **Discord → game:** Enable the bot, set its token, and list the Discord guild, admin users and channels. Enable **Message Content Intent** for ordinary chat. Try `/status`. Use `/giveitem` for mod commands and `/rcon command:save` for server-console commands. Keep tokens and webhook URLs private.
 
+For an important notice, use `/announce message:Server restart in 5 minutes` in Discord or `sm:announce Server restart in 5 minutes` in the console. It appears in yellow in the center of the screen. No formatting tags are needed.
+
 [Webhook and bot setup, with copyable examples](https://github.com/sighsorry1029/ServerManager/blob/main/docs/operator-guide.md#discord)
 
 ### Schedules and logs
@@ -71,7 +73,9 @@ In `discord.yml`, enable only what you need. The generated examples start disabl
 
 On each client, open `BepInEx/config/sighsorry.ServerManager.cfg` → `[1 - Client]`. Set **Server Address** to a dedicated address such as `play.example.com:2456` or to `steam:<host Steam64 ID>` for a friend's hosted world. Leave the password blank to use the game's prompt. Set **Server Button Text** and **Logo Path** to customize the menu. **Alt + Start** still opens the normal world list.
 
-**Show Event Notifications** controls top-center announcements, deaths and boss kills. **Show Optional Broadcasts** controls hideable cron tips. Neither controls private command receipts. English and Korean are included; you can add a `ServerManager.<Language>.yml` translation for players or for a webhook. [Logo paths, optional-mod preview and translation setup](https://github.com/sighsorry1029/ServerManager/blob/main/docs/operator-guide.md#client-menu-and-translations)
+**Show Event Notifications** controls top-center death, PvP and boss messages. **Show Optional Broadcasts** controls hideable cron tips. Neither hides admin announcements or private command receipts.
+
+English and Korean are included; you can add a `ServerManager.<Language>.yml` translation for players or for a webhook. [Logo paths, optional-mod preview and translation setup](https://github.com/sighsorry1029/ServerManager/blob/main/docs/operator-guide.md#client-menu-and-translations)
 
 ## Compatibility
 

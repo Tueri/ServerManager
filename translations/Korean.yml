@@ -113,7 +113,7 @@ sm_event_announcement: "공지"
 # 명령·옵션 식별자와 백엔드/RCON 출력은 번역하지 않습니다.
 sm_discord_command_status: "서버와 저장 상태를 확인합니다."
 sm_discord_command_players: "접속 중인 플레이어 목록 또는 특정 플레이어의 위치를 확인합니다."
-sm_discord_command_announce: "게임 내 공지를 표시합니다."
+sm_discord_command_announce: "모든 플레이어의 화면 중앙에 노란색 공지를 표시합니다."
 sm_discord_command_chat: "게임 내 전체 채팅으로 메시지를 보냅니다."
 sm_discord_command_banlist: "차단된 계정 목록을 확인합니다."
 sm_discord_command_adminlist: "게임 관리자 목록을 확인합니다."

@@ -10,7 +10,7 @@ internal sealed class ServerEventOverlay : MonoBehaviour
     private readonly List<Entry> _entries = new();
     private GUIStyle? _style;
 
-    internal static void Show(string kind, string message)
+    internal static void Show(string message)
     {
         if (ServerManagerPlugin.ShowEventNotifications?.Value == false)
         {
@@ -30,7 +30,9 @@ internal sealed class ServerEventOverlay : MonoBehaviour
             _instance = owner.AddComponent<ServerEventOverlay>();
         }
 
-        _instance.Add(kind, message);
+        _instance._entries.Add(new Entry(message, Time.unscaledTime + 8f));
+        if (_instance._entries.Count > 5)
+            _instance._entries.RemoveAt(0);
     }
 
     internal static void Shutdown()
@@ -39,19 +41,6 @@ internal sealed class ServerEventOverlay : MonoBehaviour
         {
             Destroy(_instance.gameObject);
             _instance = null;
-        }
-    }
-
-    private void Add(string kind, string message)
-    {
-        _entries.Add(new Entry(
-            kind == ServerManagerEventKinds.ServerAnnouncement
-                ? "[SERVER] " + message
-                : message,
-            Time.unscaledTime + 8f));
-        if (_entries.Count > 5)
-        {
-            _entries.RemoveAt(0);
         }
     }
 

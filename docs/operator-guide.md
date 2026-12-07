@@ -97,6 +97,8 @@ Keep using `required/` for additional client plugins or patchers that the server
 
 A hash match verifies the file, not the client's memory or whether a patcher ran. Assembly-detector diagnostics are separate, log-only reports. Look at the affected client's BepInEx log for the original error. Restricting `printseeds` and `freefly` does not make the world seed secret.
 
+**Update the server before clients.** New clients report plugin and patcher versions alongside DLL hashes. Older servers cannot read the new report. The updated server can read older reports without versions, but the same DLL approval rules still apply. Use the same ServerManager build on both sides.
+
 #### Allow two builds of the same required mod
 
 For example, the Thunderstore and Hexium builds of BetterSleepBruh 2.1.7 have the same plugin GUID but different DLL hashes. You can require the mod and accept **either build** without changing the rules for other mods.
@@ -360,6 +362,10 @@ webhooks:
 
 Steam64 IDs for connection notifications are opt-in per route. `anonymous_prefix: Anonymous` gives labels such as `Anonymous 1` and hides player IDs even when inclusion is enabled. It does not redact names people type into chat. Keep **rejection** reports private: they can include the observed Steam ID and reported name; before authentication these are marked unverified. Optional `username` and `avatar_url` change the webhook's display. Set `language` per route for supported public event text.
 
+Private rejection reports group missing, disallowed and mismatched mods. **Reported** is the client's version label, not proof of the file's contents. If the version matches but the DLL differs, use the approved file. Anonymous routes omit the mod list.
+
+A blue **Security diagnostic** means a client check was unavailable or incomplete. It is not a cheat finding and triggers no penalty. External process scanning requires Windows. For repeated assembly errors, check the affected client's BepInEx log.
+
 ### Enable the bot
 
 1. Create a bot application in the [Discord Developer Portal](https://discord.com/developers/applications)
@@ -402,6 +408,8 @@ jobs:
   - command: 'announce Good evening, Vikings!'
     schedule: '0 21 * * *'
 ```
+
+Use plain text for `announce`. Scheduled announcements, `sm:announce` in the console and `/announce` in Discord all use Valheim's center HUD (yellow, size 32). Neither ServerManager notification toggle hides them, but hiding the entire game HUD does. For recurring tips that players can hide, use `broadcast center` with `allowClientHide: true` instead.
 
 `schedule` uses `minute hour day month weekday`; an optional first field adds
 seconds. Keep it quoted. `timezone` can be `local`, `UTC` or an installed timezone
@@ -448,7 +456,7 @@ Edit `BepInEx/config/sighsorry.ServerManager.cfg` on the **client**. The `[1 - C
 | Server Password | Leave blank for the game's prompt. A value here is **plain text**; do not share a CFG containing a private password. |
 | Server Button Text | Defaults to `Start Modded Valheim Server`. Character selection still comes before joining. |
 | Logo Path | Use a path relative to `BepInEx` such as `plugins/MyModpack/logo.png`, or a direct HTTPS PNG (not a webpage). The shipped default is a remote logo; blank restores vanilla. Maximum 8 MiB and 4096 × 4096. |
-| Show Event Notifications | Show or hide ServerManager's top-center announcements, death and boss messages. Does not affect vanilla messages or webhooks. |
+| Show Event Notifications | Show or hide top-center death, PvP and boss messages. Does not hide admin announcements or affect webhooks. |
 | Show Optional Broadcasts | Show or hide cron tips designated `allowClientHide: true`. Important unmarked broadcasts remain visible. |
 
 Restart after editing the CFG. Both notification toggles can also be changed live with Configuration Manager. Neither toggle hides personal admin command receipts.

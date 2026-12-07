@@ -276,33 +276,25 @@ internal sealed class ServerIntegrityService : IManifestValidator, IDisposable
         bool detailed = decodedManifest?.Entries.Any(entry => entry.Kind == IntegrityModuleKind.Plugin &&
             string.Equals(entry.PluginGuid, ServerManagerPlugin.ModGuid, StringComparison.OrdinalIgnoreCase) &&
             entry.FileSha256 == _ownHash) == true;
-        var details = detailed ? new ModMismatchDetails() : null;
-        string clientMessage = BuildClientRejection(snapshot, decodedManifest, diagnostics, out string[] actions, details);
-        string? payload = details?.Encode();
+        string clientMessage = BuildClientRejection(snapshot, decodedManifest, diagnostics, out string[] actions, out var details);
+        string? payload = detailed ? details.Encode() : null;
+        string summary = details.OperatorSummary();
+        if (summary.Length != 0)
+            _log.LogWarning($"Mod check for {SafePeerLabel(peerIdentity)}: {summary}");
         return ManifestValidationDecision.Reject(clientMessage)
             .WithPlayerMessage(payload == null ? "sm_mod_mismatch" : ProtocolPacketCodec.ModDetailsKey,
                 payload == null ? actions : new[] { payload })
             .WithConnectionAudit("mod_policy",
                 diagnostics.FirstOrDefault()?.Code ?? "manifest_rejected",
                 BuildRejectionAuditDetail(snapshot, decodedManifest, diagnostics),
-                BuildRejectionPluginSummary(snapshot, decodedManifest, diagnostics));
+                summary);
     }
 
-    // These summaries are constructed from the validated DTOs and fixed labels,
-    // never diagnostic.Message (which may contain arbitrary decode text/paths).
-    // Hashes are local-audit-only; the independent plugin summary has no hashes.
+    // Keep hashes and identifiers in the local audit, never the webhook.
     internal static string BuildRejectionAuditDetail(IntegrityPolicySnapshot snapshot,
-        IntegrityManifest? manifest, IEnumerable<IntegrityDiagnostic> diagnostics) =>
-        BuildRejectionSummary(snapshot, manifest, diagnostics, includeHashes: true, maximumLength: 4096);
-
-    internal static string BuildRejectionPluginSummary(IntegrityPolicySnapshot snapshot,
-        IntegrityManifest? manifest, IEnumerable<IntegrityDiagnostic> diagnostics) =>
-        BuildRejectionSummary(snapshot, manifest, diagnostics, includeHashes: false, maximumLength: 1024);
-
-    private static string BuildRejectionSummary(IntegrityPolicySnapshot snapshot,
-        IntegrityManifest? manifest, IEnumerable<IntegrityDiagnostic> diagnostics,
-        bool includeHashes, int maximumLength)
+        IntegrityManifest? manifest, IEnumerable<IntegrityDiagnostic> diagnostics)
     {
+        const int maximumLength = 4096;
         List<IntegrityDiagnostic> entries = diagnostics.Where(item => item != null).ToList();
         Dictionary<string, IntegrityManifestEntry> reported = manifest?.Entries.ToDictionary(
             item => item.IdentityKey, StringComparer.Ordinal) ?? new Dictionary<string, IntegrityManifestEntry>(StringComparer.Ordinal);
@@ -320,12 +312,18 @@ internal sealed class ServerIntegrityService : IManifestValidator, IDisposable
             string line = "name=" + MakeClientSafePluginLabel(rule?.DisplayName ?? entry?.Name) +
                 "; guid=" + (rule?.PluginGuid ?? entry?.PluginGuid ?? "unavailable") + "; mismatch=" + classification;
             if (diagnostic.Kind == IntegrityModuleKind.Patcher) line += "; kind=patcher";
-            if (includeHashes)
-            {
-                line += "; expected_sha256=" + (rule == null ? "not_listed" : string.Join(",", rule.AllowedSha256.Take(2))) +
-                    "; expected_sha256_omitted=" + Math.Max(0, (rule?.AllowedSha256.Count ?? 0) - 2).ToString(CultureInfo.InvariantCulture) +
-                    "; reported_sha256=" + (entry?.FileSha256 ?? "not_reported");
-            }
+            string reportedVersion = IntegrityManifestEntry.DiagnosticVersion(entry?.LocalVersion);
+            var versions = rule?.AllowedVersions ?? Array.Empty<string>();
+            if (classification == "hash_not_allowed")
+                line += "; version_check=" + ModMismatchDetails.AuditComparison(versions, reportedVersion);
+            string accepted = string.Join(",", versions.Take(4).Select(v =>
+                IntegrityManifestEntry.DiagnosticVersion(v).Length == 0 ? "unknown" : v));
+            line += "; accepted_versions=" + (accepted.Length == 0 ? "unknown" : accepted) +
+                (versions.Count > 4 ? ",..." : "") +
+                "; reported_version=" + (reportedVersion.Length == 0 ? "unknown" : reportedVersion) +
+                "; expected_sha256=" + (rule == null ? "not_listed" : string.Join(",", rule.AllowedSha256.Take(2))) +
+                "; expected_sha256_omitted=" + Math.Max(0, (rule?.AllowedSha256.Count ?? 0) - 2).ToString(CultureInfo.InvariantCulture) +
+                "; reported_sha256=" + (entry?.FileSha256 ?? "not_reported");
             // Reserve a fixed suffix budget so omitted counts are never lost.
             if (text.Length + line.Length + 1 > maximumLength - 80) break;
             if (shown != 0) text.Append('\n');
@@ -346,13 +344,13 @@ internal sealed class ServerIntegrityService : IManifestValidator, IDisposable
         IntegrityPolicySnapshot snapshot,
         IntegrityManifest? manifest,
         IEnumerable<IntegrityDiagnostic> diagnostics)
-        => BuildClientRejection(snapshot, manifest, diagnostics, out _);
+        => BuildClientRejection(snapshot, manifest, diagnostics, out _, out _);
 
     private static string BuildClientRejection(
         IntegrityPolicySnapshot snapshot,
         IntegrityManifest? manifest,
         IEnumerable<IntegrityDiagnostic> diagnostics,
-        out string[] actions, ModMismatchDetails? details = null)
+        out string[] actions, out ModMismatchDetails details)
     {
         if (snapshot == null)
         {
@@ -367,6 +365,7 @@ internal sealed class ServerIntegrityService : IManifestValidator, IDisposable
             for (int i = 0; i < manifest.Entries.Count; ++i)
                 indices.Add(manifest.Entries[i].IdentityKey, i);
 
+        details = new ModMismatchDetails();
         List<string> install = new(), remove = new(), update = new();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (IntegrityDiagnostic diagnostic in diagnosticList)
@@ -389,7 +388,8 @@ internal sealed class ServerIntegrityService : IManifestValidator, IDisposable
             string label = (diagnostic.Kind == IntegrityModuleKind.Patcher ? "[Patcher] " : "") +
                 MakeClientSafePluginLabel(name);
             (action == 'I' ? install : action == 'R' ? remove : update).Add(label);
-            details?.Add(action, index, label, rule?.AllowedVersions);
+            details.Add(action, index, label, rule?.AllowedVersions,
+                index < 0 ? null : manifest!.Entries[index].LocalVersion);
         }
 
         StringBuilder message = new("Server mod check failed.");

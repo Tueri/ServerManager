@@ -16,7 +16,7 @@ namespace ServerManager;
 public sealed class ServerManagerPlugin : BaseUnityPlugin
 {
     internal const string ModName = "ServerManager";
-    internal const string ModVersion = "1.3.1";
+    internal const string ModVersion = "1.3.2";
     internal const string Author = "sighsorry";
     internal const string ModGuid = "sighsorry.ServerManager";
     internal const bool DefaultEnforceModPolicy = true;
@@ -232,7 +232,7 @@ public sealed class ServerManagerPlugin : BaseUnityPlugin
             "1 - Client",
             "Show Event Notifications",
             true,
-            "Show ServerManager announcements, deaths, PvP and boss kills at the top center. " +
+            "Show deaths, PvP and boss kills at the top center. Admin announcements still appear in the center. " +
             "Client-local; Config Manager changes apply immediately. " +
             "Turning this off clears visible messages without affecting server logs, Discord " +
             "webhooks or vanilla messages. Direct file edits require a client restart.", 2);

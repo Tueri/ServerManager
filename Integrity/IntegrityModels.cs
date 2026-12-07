@@ -296,8 +296,17 @@ namespace ServerManager
 
         public string FileSha256 { get; }
 
-        // Display only. Never serialized in the admission manifest or used for validation.
+        // Display only. On the server this is a client claim, never proof of an approved DLL.
         internal string LocalVersion { get; }
+
+        internal const int MaxVersionBytes = 48;
+
+        // Only canonical numeric versions may cross the wire. Unavailable or
+        // non-standard local metadata must not prevent an otherwise valid join.
+        internal static string DiagnosticVersion(string? value) =>
+            value != null && value.Length <= MaxVersionBytes &&
+            System.Version.TryParse(value, out var parsed) && parsed.ToString() == value
+                ? value : string.Empty;
     }
 
     /// <summary>

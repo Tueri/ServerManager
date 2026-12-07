@@ -149,7 +149,7 @@ function Test-AutomaticPolicy([string]$Root, $Limits, $RegistryPlugin) {
         @($store.Current.Rules | Where-Object Requirement -eq Required).Count -eq 2) "Installed pair was not automatically required."
 
     # Rejection hints refer to the submitted manifest's canonical row, not the
-    # current contents of a folder. Labels must not enter the admission payload.
+    # current contents of a folder. The server sees the same diagnostic labels.
     $remember = Get-Method $script:clientType "RememberSentVersions" ([Type[]]@($script:manifestType))
     $lookup = Get-Method $script:clientType "InstalledVersion" ([Type[]]@([int]))
     $remember.Invoke($null, [object[]]@($client.Manifest))
@@ -162,7 +162,7 @@ function Test-AutomaticPolicy([string]$Root, $Limits, $RegistryPlugin) {
         $serverRule = $store.Current.Rules | Where-Object PluginGuid -eq $entry.PluginGuid
         Assert-True (((Get-Hidden $serverRule "AllowedVersions") -join ",") -ceq $expected) "Automatic version label lost."
         Assert-True ($lookup.Invoke($null, [object[]]@($i)) -ceq $expected) "Client version does not match submitted row."
-        Assert-True ((Get-Hidden $entry "LocalVersion") -ceq "") "Local version leaked into the admission manifest."
+        Assert-True ((Get-Hidden $entry "LocalVersion") -ceq $expected) "Reported version differs from the submitted row."
     }
     Assert-True ($lookup.Invoke($null, [object[]]@(-1)) -ceq "" -and
         $lookup.Invoke($null, [object[]]@(2)) -ceq "") "Invalid row returned an installed version."
@@ -340,7 +340,7 @@ $diagnosticEnumerable = [Collections.Generic.IEnumerable``1].MakeGenericType(
 $rejectionParameters = [Type[]]@($policyType, $manifestType, $diagnosticEnumerable)
 $clientRejection = Get-Method $serviceType "BuildClientRejectionMessage" $rejectionParameters
 $auditDetail = Get-Method $serviceType "BuildRejectionAuditDetail" $rejectionParameters
-$webhookSummary = Get-Method $serviceType "BuildRejectionPluginSummary" $rejectionParameters
+$buildRejection = $serviceType.GetMethod("BuildClientRejection", [Reflection.BindingFlags]'Static,NonPublic')
 $encode = Get-Method $codecType "TryEncode" ([Type[]]@($manifestType))
 $decode = Get-Method $codecType "TryDecode" ([Type[]]@([byte[]]))
 # Use the plugin's resolved BepInEx type, not an identically named type from a
@@ -430,9 +430,11 @@ try {
     $missingAudit = Invoke-RejectionText $auditDetail $sameIdPolicy $empty $bothMissing.Diagnostics
     Assert-True ($missingAudit.Contains("name=Fixture Patcher; guid=$id; mismatch=missing; kind=patcher") -and
         $missingAudit.Contains("reported_sha256=not_reported")) "Missing patcher audit classification or absence marker changed."
-    $summary = Invoke-RejectionText $webhookSummary $sameIdPolicy $crossHashes $crossResult.Diagnostics
-    Assert-True ($summary.Contains("name=Fixture Plugin;") -and $summary.Contains("name=Fixture Patcher;") -and
-        $summary.Contains("kind=patcher") -and $summary.Contains("mismatches_shown=2; mismatches_omitted=0") -and
+    $arguments = [object[]]@($sameIdPolicy, $crossHashes, $crossResult.Diagnostics, $null, $null)
+    $null = $buildRejection.Invoke($null, $arguments)
+    $summary = $arguments[4].GetType().GetMethod("OperatorSummary", [Reflection.BindingFlags]'Instance,NonPublic').Invoke($arguments[4], $null)
+    Assert-True ($summary.Contains("Fixture Plugin") -and $summary.Contains("[Patcher] Fixture Patcher") -and
+        $summary.Contains("Unapproved DLL (2)") -and -not $summary.Contains($id) -and
         -not $summary.Contains("sha256") -and -not $summary.Contains($hash) -and
         -not $summary.Contains($wrongHash)) "Webhook summary lost kind/name separation or leaked file hashes."
     $unlistedBoth = Invoke-Validation (New-Policy) $sameIdManifest
@@ -440,7 +442,7 @@ try {
     Assert-True ($unlistedMessage.Contains("Remove not allowed") -and $unlistedMessage.Contains("Fixture Plugin") -and
         $unlistedMessage.Contains("[Patcher] Fixture Patcher")) "Same-ID unlisted-module UI used the wrong manifest label."
     $encoded = $encode.Invoke($null, [object[]]@($sameIdManifest))
-    Assert-True ($encoded.Success -and [BitConverter]::ToInt32($encoded.Payload, 4) -eq 3) "Manifest schema is not 3."
+    Assert-True ($encoded.Success -and [BitConverter]::ToInt32($encoded.Payload, 4) -eq 4) "Manifest schema is not 4."
     $decoded = Invoke-Decode $encoded.Payload
     Assert-True ($decoded.Success -and $decoded.Manifest.Entries.Count -eq 2 -and
         (Invoke-Validation $sameIdPolicy $decoded.Manifest).Allowed) "Kind-aware manifest roundtrip failed."
@@ -573,7 +575,7 @@ try {
     Assert-True (@([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object {
         $_.GetName().Name.StartsWith("SmPatcherFixture.", [StringComparison]::Ordinal)
     }).Count -eq 0) "Metadata-only fixtures were loaded into the CLR."
-    Write-Host "Patcher integrity smoke passed: policy, kind isolation, rejection/audit privacy, wire schema 3, metadata-only discovery, bounds, failure retention and per-connection hashing."
+    Write-Host "Patcher integrity smoke passed: policy, kind isolation, rejection/audit privacy, wire schema 4, metadata-only discovery, bounds, failure retention and per-connection hashing."
 }
 finally {
     # Validate exact generated root before recursive cleanup; detach our junction first.

@@ -532,8 +532,15 @@ namespace ServerManager.Discord
                     description = CommandResult(value, anonymous);
                     break;
                 case "security.detection":
-                    title = "Security observation — " + player;
+                    // The server records detector failures as diagnostics. A regular
+                    // finding can also be log-only, so don't infer this from response.
+                    bool diagnostic = Field(value, "outcome") == "diagnostic";
+                    title = (diagnostic ? "Security diagnostic — " : "Security observation — ") + player;
                     description = Diagnostic(value, anonymous, "Security finding");
+                    if (diagnostic)
+                    {
+                        description += "\nLogged only. No action was taken for this check.";
+                    }
                     break;
                 case "security.response":
                     title = "Security response — " + player;
@@ -571,9 +578,12 @@ namespace ServerManager.Discord
                     description = Diagnostic(value, anonymous, fallback);
                     // Identifies mismatched mods on private/operator routes, but
                     // arbitrary names/IDs inside summaries stay out of anonymity.
-                    string plugins = Field(value, "plugin_details", 1024);
-                    if (!anonymous && category == "mod_policy" && plugins.Length > 0)
-                        description += "\n" + plugins;
+                    if (!anonymous && category == "mod_policy" &&
+                        value.Fields.TryGetValue("plugin_details", out string? rawPlugins))
+                    {
+                        string plugins = Limit(Clean(rawPlugins).Trim(), 1024);
+                        if (plugins.Length > 0) description = plugins;
+                    }
                     break;
                 default: title = "Server event"; break;
             }
@@ -590,7 +600,7 @@ namespace ServerManager.Discord
                     : string.Empty;
                 if (steamId.Length > 0)
                 {
-                    string identity = "Steam ID: " + steamId + (status == "unverified" ? " (unverified)" : string.Empty);
+                    string identity = (status == "unverified" ? "Reported Steam ID: " : "Steam ID: ") + steamId;
                     string body = (string?)primary["description"] ?? string.Empty;
                     primary["description"] = identity + (body.Length > 0 ? "\n" + body : string.Empty);
                 }
@@ -630,7 +640,8 @@ namespace ServerManager.Discord
             string body = RedactPrivateText(value, SafeText(description, 2000), hasRaidCoordinates);
             JObject embed = new JObject
             {
-                ["color"] = ColorFor(value.Kind)
+                ["color"] = value.Kind == "security.detection" && Field(value, "outcome") == "diagnostic"
+                    ? 0x3498DB : ColorFor(value.Kind)
             };
             if (safeTitle.Length > 256 &&
                 (value.Kind == "player.death" || value.Kind == "combat.pvp_kill" || value.Kind == "boss.killed" ||
@@ -711,9 +722,7 @@ namespace ServerManager.Discord
         private static string AssemblyDiagnostic(ServerManagerEvent value, bool anonymous,
             DetectionEvidence evidence)
         {
-            string label = evidence == DetectionEvidence.AssemblyInspectionIncomplete
-                ? "Assembly inspection incomplete (partial; log only)"
-                : "Assembly detector infrastructure diagnostic (log only)";
+            string label = DiagnosticLabel(evidence.ToString());
             if (!value.Fields.TryGetValue("detail", out string? detail) ||
                 !AssemblyDiagnosticDetail.TryParse(evidence, detail,
                     out string stage, out string assembly, out string exception))
@@ -721,12 +730,13 @@ namespace ServerManager.Discord
 
             if (evidence == DetectionEvidence.AssemblyDetectorUnavailable)
                 label = stage == "subscribe"
-                    ? "Assembly-load monitoring unavailable (log only)"
-                    : "Assembly enumeration unavailable (log only)";
+                    ? "The client could not monitor newly loaded assemblies."
+                    : "The client could not list loaded assemblies.";
+            else if (!anonymous && assembly != "unknown")
+                label = "The client could not fully inspect " + assembly + ".";
             // Anonymous routes retain the diagnostic category, not client module
             // identities. Never relay arbitrary client detail or exception text.
-            return anonymous ? label : label + "\nStage: " + stage +
-                "; assembly: " + assembly + "; exception: " + exception;
+            return anonymous ? label : label + "\nStage: " + stage + " · " + exception;
         }
 
         private static string DiagnosticLabel(string code)
@@ -748,10 +758,10 @@ namespace ServerManager.Discord
                 case "MaximumEitrLimitExceeded": return "Eitr limit exceeded";
                 case "MalformedGameplayTraffic": return "Malformed gameplay traffic";
                 case "InvalidGameplayValue": return "Invalid gameplay value";
-                case "ProcessDetectorUnsupported": return "Process detector unsupported";
-                case "ProcessDetectorUnavailable": return "Process detector unavailable";
-                case "AssemblyDetectorUnavailable": return "Assembly detector infrastructure diagnostic (log only)";
-                case "AssemblyInspectionIncomplete": return "Assembly inspection incomplete (partial; log only)";
+                case "ProcessDetectorUnsupported": return "Process scanning was skipped. It is only supported on Windows.";
+                case "ProcessDetectorUnavailable": return "The client could not complete the scan for external programs.";
+                case "AssemblyDetectorUnavailable": return "The client could not check loaded assemblies.";
+                case "AssemblyInspectionIncomplete": return "The client could not fully inspect a loaded assembly.";
                 case "forbidden_prefab": return "Forbidden item";
                 case "used_cheats": return "Profile used-cheats flag";
                 case "character_validation_failed": case "character_validation": return "Character validation failed";
@@ -1035,6 +1045,11 @@ namespace ServerManager.Discord
                 case "player.death": case "combat.pvp_kill": return 0xED4245;
                 case "boss.killed": return 0xFEE75C;
                 case "raid.started": case "raid.ended": return 0xEB459E;
+                case "connection.rejected": return 0xE67E22;
+                case "security.detection": return 0xF1C40F;
+                case "security.response": return 0xED4245;
+                case "security.admin_bypass": return 0x747F8D;
+                case "command.executed": return 0x9B59B6;
                 default: return 0x5865F2;
             }
         }

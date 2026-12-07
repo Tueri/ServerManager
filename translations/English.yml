@@ -113,7 +113,7 @@ sm_event_announcement: "Announcement"
 # Command/option identifiers and backend/RCON output are not translated.
 sm_discord_command_status: "Show server and save status."
 sm_discord_command_players: "List online players or show one player's position."
-sm_discord_command_announce: "Display an in-game announcement."
+sm_discord_command_announce: "Show a yellow announcement in the center of every player's screen."
 sm_discord_command_chat: "Send a message to global in-game chat."
 sm_discord_command_banlist: "List banned accounts."
 sm_discord_command_adminlist: "List game administrators."

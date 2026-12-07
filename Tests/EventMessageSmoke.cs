@@ -415,26 +415,23 @@ internal static class EventMessageSmoke
 
     private static void OverlayLabels()
     {
-        var overlay = new ServerEventOverlay();
-        MethodInfo add = typeof(ServerEventOverlay).GetMethod("Add", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        ServerEventOverlay.Shutdown();
         MethodInfo draw = typeof(ServerEventOverlay).GetMethod("OnGUI", BindingFlags.Instance | BindingFlags.NonPublic)!;
         MethodInfo update = typeof(ServerEventOverlay).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic)!;
         UnityEngine.Time.unscaledTime = 1f;
-        foreach (string kind in new[] { "player.death", "combat.pvp_kill", "boss.killed", "server.announcement", "other.event" })
-            add.Invoke(overlay, new object[] { kind, "content " + kind });
+        ServerEventOverlay.Show("content <b>literal</b>");
+        var overlay = (ServerEventOverlay)typeof(ServerEventOverlay).GetField("_instance", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
         UnityEngine.GUILayout.Labels.Clear(); draw.Invoke(overlay, null);
-        Check(UnityEngine.GUILayout.Labels.SequenceEqual(new[] { "content player.death", "content combat.pvp_kill", "content boss.killed",
-            "[SERVER] content server.announcement", "content other.event" }),
-            "Only actual server announcements receive [SERVER]; death/PvP/boss content has no redundant tag.");
+        Check(UnityEngine.GUILayout.Labels.SequenceEqual(new[] { "content <b>literal</b>" }), "Events keep their original text.");
         Check(UnityEngine.GUILayout.LastStyle != null && !UnityEngine.GUILayout.LastStyle.richText,
             "Overlay labels render names as literal text, not user-controlled rich-text markup.");
         UnityEngine.Time.unscaledTime = 10f; update.Invoke(overlay, null);
         UnityEngine.GUILayout.Labels.Clear(); draw.Invoke(overlay, null);
         Check(UnityEngine.GUILayout.Labels.Count == 0, "Existing eight-second overlay expiry remains functional.");
-        for (int index = 0; index < 7; ++index) add.Invoke(overlay, new object[] { "player.death", "entry " + index });
+        for (int index = 0; index < 7; ++index) ServerEventOverlay.Show("entry " + index);
         draw.Invoke(overlay, null);
         Check(UnityEngine.GUILayout.Labels.SequenceEqual(Enumerable.Range(2, 5).Select(index => "entry " + index)),
-            "Prefix simplification preserves the five-entry bounded overlay queue.");
+            "Overlay keeps the last five events.");
     }
 
     private static void OverlayToggle(string configurationPath)
@@ -442,7 +439,7 @@ internal static class EventMessageSmoke
         MethodInfo draw = typeof(ServerEventOverlay).GetMethod("OnGUI", BindingFlags.Instance | BindingFlags.NonPublic)!;
         MethodInfo update = typeof(ServerEventOverlay).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic)!;
         FieldInfo instance = typeof(ServerEventOverlay).GetField("_instance", BindingFlags.Static | BindingFlags.NonPublic)!;
-        string[] kinds = { "player.death", "combat.pvp_kill", "boss.killed", "server.announcement" };
+        string[] kinds = { "player.death", "combat.pvp_kill", "boss.killed" };
         Action drawCurrent = () =>
         {
             UnityEngine.GUILayout.Labels.Clear();
@@ -453,11 +450,11 @@ internal static class EventMessageSmoke
         UnityEngine.Time.unscaledTime = 20f;
         UnityEngine.Application.isBatchMode = true;
         int owners = UnityEngine.GameObject.CreatedCount;
-        ServerEventOverlay.Show("server.announcement", "dedicated server");
+        ServerEventOverlay.Show("dedicated server");
         Check(instance.GetValue(null) == null && UnityEngine.GameObject.CreatedCount == owners,
             "Dedicated/batch mode never creates a display, regardless of notification defaults.");
         UnityEngine.Application.isBatchMode = false;
-        ServerEventOverlay.Show("player.death", "not yet bound");
+        ServerEventOverlay.Show("not yet bound");
         drawCurrent();
         Check(UnityEngine.GUILayout.Labels.SequenceEqual(new[] { "not yet bound" }),
             "An as-yet unbound notification entry preserves the default-on display behavior.");
@@ -469,16 +466,16 @@ internal static class EventMessageSmoke
         Check(enabled.Value, "The actual BepInEx ConfigEntry defaults to notifications enabled.");
         enabled.Value = false;
         owners = UnityEngine.GameObject.CreatedCount;
-        foreach (string kind in kinds) ServerEventOverlay.Show(kind, "off " + kind);
+        foreach (string kind in kinds) ServerEventOverlay.Show("off " + kind);
         Check(instance.GetValue(null) == null && UnityEngine.GameObject.CreatedCount == owners,
-            "A disabled entry drops death, PvP, boss and announcement displays without creating a Unity owner.");
+            "A disabled entry drops death, PvP and boss displays without creating a Unity owner.");
         enabled.Value = true;
         drawCurrent();
         Check(UnityEngine.GUILayout.Labels.Count == 0, "Enabling notifications does not replay events received while disabled.");
-        foreach (string kind in kinds) ServerEventOverlay.Show(kind, "on " + kind);
+        foreach (string kind in kinds) ServerEventOverlay.Show("on " + kind);
         drawCurrent();
-        Check(UnityEngine.GUILayout.Labels.SequenceEqual(new[] { "on player.death", "on combat.pvp_kill", "on boss.killed", "[SERVER] on server.announcement" }),
-            "Changing a real ConfigEntry.Value back to true permits all four new event kinds without restart.");
+        Check(UnityEngine.GUILayout.Labels.SequenceEqual(new[] { "on player.death", "on combat.pvp_kill", "on boss.killed" }),
+            "Changing a real ConfigEntry.Value back to true permits all three event kinds without restart.");
         var current = (ServerEventOverlay)instance.GetValue(null)!;
 
         enabled.Value = false;
@@ -487,7 +484,7 @@ internal static class EventMessageSmoke
         drawCurrent();
         Check(UnityEngine.GUILayout.Labels.Count == 0, "Update immediately clears visible entries on disable; enabling cannot resurrect them before expiry.");
 
-        ServerEventOverlay.Show("boss.killed", "clear at GUI");
+        ServerEventOverlay.Show("clear at GUI");
         enabled.Value = false;
         drawCurrent();
         Check(UnityEngine.GUILayout.Labels.Count == 0, "OnGUI observes the current entry value and does not draw a stale notification even before Update.");
@@ -495,15 +492,15 @@ internal static class EventMessageSmoke
         drawCurrent();
         Check(UnityEngine.GUILayout.Labels.Count == 0, "OnGUI clears disabled notifications permanently, not only hides them for one frame.");
 
-        ServerEventOverlay.Show("player.death", "clear at Show");
+        ServerEventOverlay.Show("clear at Show");
         enabled.Value = false;
-        foreach (string kind in kinds) ServerEventOverlay.Show(kind, "do not queue " + kind);
+        foreach (string kind in kinds) ServerEventOverlay.Show("do not queue " + kind);
         enabled.Value = true;
         drawCurrent();
         Check(UnityEngine.GUILayout.Labels.Count == 0, "The disabled Show path drops incoming events and clears any older queue without replay.");
-        ServerEventOverlay.Show("server.announcement", "fresh notice");
+        ServerEventOverlay.Show("fresh notice");
         drawCurrent();
-        Check(UnityEngine.GUILayout.Labels.SequenceEqual(new[] { "[SERVER] fresh notice" }),
+        Check(UnityEngine.GUILayout.Labels.SequenceEqual(new[] { "fresh notice" }),
             "After disable/enable transitions only a freshly received notification is rendered.");
 
         enabled.Value = false;
@@ -513,7 +510,7 @@ internal static class EventMessageSmoke
         ServerManager.ServerManagerPlugin.ShowEventNotifications = reopened.Bind("1 - Client", "Show Event Notifications", true);
         Check(!ServerManager.ServerManagerPlugin.ShowEventNotifications.Value, "A persisted false loads into the actual display entry despite the true default.");
         owners = UnityEngine.GameObject.CreatedCount;
-        ServerEventOverlay.Show("server.announcement", "persisted off");
+        ServerEventOverlay.Show("persisted off");
         Check(instance.GetValue(null) == null && UnityEngine.GameObject.CreatedCount == owners,
             "A persisted disabled value blocks display creation on the next client session.");
         ServerManager.ServerManagerPlugin.ShowEventNotifications = null;
@@ -544,10 +541,14 @@ internal static class EventMessageSmoke
                 Check(MessageHud.instance.Messages[0] == literal && MessageHud.instance.LastType == MessageHud.MessageType.Center,
                     "Native center HUD receives the literal rich text without translation or a SERVER prefix.");
             ServerManager.ServerManagerRuntime.ShowEventDisplay("server.announcement", "normal announcement", "", Array.Empty<string>(), 0);
+            Check(MessageHud.instance.Messages.Count == (optionalEnabled ? 2 : 1) &&
+                MessageHud.instance.Messages.Last() == "<color=yellow><size=32>normal announcement</size></color>" &&
+                MessageHud.instance.LastType == MessageHud.MessageType.Center && instance.GetValue(null) == null,
+                "Admin announcements always use the styled native center HUD, independent of both toggles.");
+            ServerManager.ServerManagerRuntime.ShowEventDisplay("player.death", "event", "", Array.Empty<string>(), 0);
             if (instance.GetValue(null) is ServerEventOverlay overlay) draw.Invoke(overlay, null);
-            Check(UnityEngine.GUILayout.Labels.SequenceEqual(eventEnabled ? new[] { "[SERVER] normal announcement" } : Array.Empty<string>()),
-                "Ordinary event display remains controlled by Show Event Notifications, independently of optional broadcasts.");
-            Check(MessageHud.instance.Messages.Count == (optionalEnabled ? 1 : 0), "An ordinary announcement does not enter the optional center path.");
+            Check(UnityEngine.GUILayout.Labels.SequenceEqual(eventEnabled ? new[] { "event" } : Array.Empty<string>()),
+                "Only the event toggle controls the top overlay.");
         }
         ServerEventOverlay.Shutdown(); MessageHud.instance = new MessageHud();
         optional.Value = false;
@@ -558,9 +559,11 @@ internal static class EventMessageSmoke
         Check(MessageHud.instance.Messages.SequenceEqual(new[] { "new" }), "Only a newly received optional notice displays after enabling.");
         MessageHud.instance.Messages.Clear(); UnityEngine.Application.isBatchMode = true;
         ServerManager.ServerManagerRuntime.ShowEventDisplay(EventDisplayCodec.OptionalCronCenterKind, "dedicated", "", Array.Empty<string>(), 0);
+        ServerManager.ServerManagerRuntime.ShowEventDisplay("server.announcement", "dedicated", "", Array.Empty<string>(), 0);
         Check(MessageHud.instance.Messages.Count == 0, "Dedicated/batch mode never renders optional broadcasts.");
         UnityEngine.Application.isBatchMode = false; MessageHud.instance = null;
         ServerManager.ServerManagerRuntime.ShowEventDisplay(EventDisplayCodec.OptionalCronCenterKind, "no HUD", "", Array.Empty<string>(), 0);
+        ServerManager.ServerManagerRuntime.ShowEventDisplay("server.announcement", "no HUD", "", Array.Empty<string>(), 0);
         MessageHud.instance = new MessageHud(); ServerManager.ServerManagerPlugin.ShowOptionalBroadcasts = null;
         ServerManager.ServerManagerRuntime.ShowEventDisplay(EventDisplayCodec.OptionalCronCenterKind, "default", "", Array.Empty<string>(), 0);
         Check(MessageHud.instance.Messages.SequenceEqual(new[] { "default" }), "An unbound optional setting safely preserves default-on behavior.");

@@ -414,15 +414,18 @@ $rules = New-ModelList 'IntegrityPolicyRule'
 $entries = New-ModelList 'IntegrityManifestEntry'
 $diagnostics = New-ModelList 'IntegrityDiagnostic'
 $required = [Enum]::Parse($plugin.GetType('ServerManager.IntegrityRequirement', $true), 'Required')
+$moduleKind = [Enum]::Parse($plugin.GetType('ServerManager.IntegrityModuleKind', $true), 'Plugin')
+$manifestLimits = $plugin.GetType('ServerManager.IntegrityLimits', $true).GetProperty('Default', $static).GetValue($null)
 $allowedA = 'a' * 64; $allowedB = 'b' * 64; $allowedD = 'd' * 64; $observed = 'c' * 64
 foreach ($number in 0..9) {
     $guid = 'fixture.plugin.' + $number
     $name = 'Plugin ' + $number
     if ($number -ne 1) {
-        $rules.Add((New-Model 'IntegrityPolicyRule' ([object[]]@($guid, $name, $required, [string[]]@($allowedA, $allowedB, $allowedD)))))
+        $rules.Add((New-Model 'IntegrityPolicyRule' ([object[]]@($guid, $name, $required, [string[]]@($allowedA, $allowedB, $allowedD), [string[]]@('1.8.1','1.8.2'), $moduleKind))))
     }
     if ($number -ne 0) {
-        $entries.Add((New-Model 'IntegrityManifestEntry' ([object[]]@($guid, $name, $observed))))
+        $version = if ($number -eq 3) { '1.8.2' } elseif ($number -eq 4) { '' } else { '1.8.0' }
+        $entries.Add((New-Model 'IntegrityManifestEntry' ([object[]]@($guid, $name, $observed, $manifestLimits, $moduleKind, $version))))
     }
     $code = if ($number -eq 0) { 'validation.required_plugin_missing' } elseif ($number -eq 1) { 'validation.unlisted_plugin_present' } else { 'validation.hash_not_allowed' }
     $diagnostics.Add((New-Model 'IntegrityDiagnostic' ([object[]]@($code, 'NEVER_COPY_DIAGNOSTIC https://secret.invalid/token C:\secret\file.dll', $guid))))
@@ -431,14 +434,22 @@ $policy = New-Model 'IntegrityPolicySnapshot' ([object[]]@([long]1, $rules))
 $manifest = New-Model 'IntegrityManifest' ([object[]]@(,$entries))
 $integrity = $plugin.GetType('ServerManager.ServerIntegrityService', $true)
 $detail = $integrity.GetMethod('BuildRejectionAuditDetail', $static).Invoke($null, [object[]]@($policy, $manifest, $diagnostics))
-$summary = $integrity.GetMethod('BuildRejectionPluginSummary', $static).Invoke($null, [object[]]@($policy, $manifest, $diagnostics))
+$rejectionArgs = [object[]]@($policy, $manifest, $diagnostics, $null, $null)
+$null = $integrity.GetMethod('BuildClientRejection', $static).Invoke($null, $rejectionArgs)
+$summary = $rejectionArgs[4].GetType().GetMethod('OperatorSummary', $instance).Invoke($rejectionArgs[4], $null)
 Assert-True ($detail.Length -le 4096 -and $summary.Length -le 1024) 'Mismatch detail and optional plugin summary must obey independent limits.'
 foreach ($text in @($detail, $summary)) {
-    foreach ($fragment in @('Plugin 0', 'fixture.plugin.0', 'mismatch=missing', 'mismatch=unlisted', 'mismatch=hash_not_allowed', 'mismatches_shown=5; mismatches_omitted=5')) {
-        Assert-True ($text.Contains($fragment)) "Structured mismatch summary lost $fragment."
-    }
     Assert-True (-not $text.Contains('NEVER_COPY_DIAGNOSTIC') -and -not $text.Contains('secret.invalid') -and -not $text.Contains('file.dll')) 'Raw diagnostic paths/secrets must never be copied into summaries.'
 }
+foreach ($fragment in @('Plugin 0', 'fixture.plugin.0', 'mismatch=missing', 'mismatch=unlisted', 'mismatch=hash_not_allowed', 'mismatches_shown=5; mismatches_omitted=5',
+    'accepted_versions=1.8.1,1.8.2', 'reported_version=1.8.0', 'version_check=version_mismatch', 'version_check=same_version_different_dll', 'version_check=unknown')) {
+    Assert-True ($detail.Contains($fragment)) "Audit lost $fragment."
+}
+foreach ($fragment in @('Missing required mods (1)', 'Plugin 0 (1.8.1, 1.8.2)', 'Disallowed mods (1)', 'Plugin 1 (1.8.0)',
+    'Version mismatch (6)', 'Accepted: 1.8.1, 1.8.2 / Reported: 1.8.0', 'Same reported version, different DLL (1)', 'Plugin 3 (1.8.2)', 'Unapproved DLL (1)')) {
+    Assert-True ($summary.Contains($fragment)) "Webhook lost $fragment."
+}
+Assert-True (-not $summary.Contains('fixture.plugin.') -and -not $summary.Contains('mismatch=')) 'Webhook exposed internal labels.'
 Assert-True ($detail.Contains($allowedA) -and $detail.Contains($allowedB) -and $detail.Contains($observed) -and
     -not $detail.Contains($allowedD) -and $detail.Contains('expected_sha256_omitted=1')) 'Local mismatch detail must show bounded allowed and reported SHA values plus omitted hash count.'
 Assert-True ($summary -notmatch '[a-fA-F0-9]{64}' -and -not $summary.Contains('expected_sha256') -and -not $summary.Contains('reported_sha256')) 'Optional webhook plugin summary must not contain comparison hashes.'

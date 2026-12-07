@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.2
+
+- **Update the server first, then clients.** Clients now report plugin and patcher versions alongside DLL hashes. Older servers cannot read the new report. DLL approval still uses hashes, not version labels.
+- Discord rejection notices group missing, disallowed and mismatched mods. They show accepted and reported versions when available, including cases where the version matches but the DLL differs. Anonymous routes omit the mod list.
+- Discord uses different colors for rejections, security events and commands. Incomplete or unavailable checks are labeled as diagnostics, not cheat detections. They do not penalize players.
+- `sm:announce`, Discord `/announce` and scheduled `announce` jobs now show plain text in Valheim's center HUD (yellow, size 32). Neither notification setting hides admin announcements. For optional tips, use `broadcast center` with `allowClientHide: true`.
+
 ## 1.3.1
 
 - When a mod check fails, the connection screen now groups mods by what to install, remove, or replace. It shows accepted and installed versions when available and flags DLLs that differ despite matching version numbers.

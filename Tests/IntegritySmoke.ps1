@@ -585,8 +585,8 @@ Assert-True (
 
 Assert-True (
     $manifestWireSchemaField.IsLiteral -and
-    $manifestWireSchemaField.GetRawConstantValue() -eq 3) `
-    "The module-kind exact-hash manifest is not protected by schema 3."
+    $manifestWireSchemaField.GetRawConstantValue() -eq 4) `
+    "The version-reporting manifest must use schema 4."
 
 Assert-True (
     $defaultEnforceModPolicyField.IsLiteral -and
@@ -1004,6 +1004,33 @@ Assert-True $decoded.Success "A valid canonical manifest did not decode."
 Assert-True ($decoded.Manifest.Entries.Count -eq 1) `
     "The decoded manifest entry count changed."
 
+# The last four bytes of this one-entry v4 fixture are the empty version length.
+# v3 ended at the hash. Its validation must still require the exact same bytes.
+$legacyPayload = [byte[]]$validPayload[0..($validPayload.Length - 5)]
+$legacyPayload[4] = 3
+$legacy = Invoke-Decode $legacyPayload
+Assert-True ($legacy.Success -and (Get-HiddenProperty $legacy.Manifest.Entries[0] 'LocalVersion') -ceq '' -and
+    (Invoke-DecodedValidation $strictPolicy $legacy).Allowed) 'Versionless schema 3 lost its exact-hash path.'
+$legacyPayload[-1] = 0
+Assert-True (-not (Invoke-DecodedValidation $strictPolicy (Invoke-Decode $legacyPayload)).Allowed) 'Schema 3 bypassed the hash check.'
+
+$versionedCtor = Get-ExactConstructor $manifestEntryType $instanceAll ([Type[]]@(
+    [string], [string], [string], $limitsType, $requiredEntry.Kind.GetType(), [string]))
+foreach ($hash in @($allowedHash, $otherHash)) {
+    $reported = $versionedCtor.Invoke([object[]]@(
+        $requiredGuid, 'Required Plugin', $hash, (New-Limits), $requiredEntry.Kind, '1.8.1'))
+    $wire = Invoke-Encode (New-Manifest @($reported))
+    $report = Invoke-Decode $wire.Payload
+    Assert-True ($report.Success -and (Get-HiddenProperty $report.Manifest.Entries[0] 'LocalVersion') -ceq '1.8.1') 'Reported version was lost.'
+    Assert-True ((Invoke-DecodedValidation $strictPolicy $report).Allowed -eq ($hash -eq $allowedHash)) 'A version claim affected hash validation.'
+}
+foreach ($unsafe in @("1.2`n@everyone", '01.2', ('9' * 49))) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($unsafe)
+    $badVersion = [byte[]]($validPayload[0..($validPayload.Length - 5)] + [BitConverter]::GetBytes([int]$bytes.Length) + $bytes)
+    $invalid = Invoke-Decode $badVersion
+    Assert-True (-not $invalid.Success -and $null -eq $invalid.Manifest) 'Invalid version metadata reached admission.'
+}
+
 $invalidMagic = [byte[]]$validPayload.Clone()
 $invalidMagic[0] = 0
 $invalidMagicResult = Invoke-Decode $invalidMagic
@@ -1170,9 +1197,15 @@ try {
         }
         $currentPolicyField.SetValue($serviceStore, (New-Policy $detailRules))
         foreach ($clientHash in @($allowedHash, $otherHash)) {
-            $client = New-Manifest @((New-ManifestEntry $own 'ServerManager' $clientHash), $wrongHashEntry)
+            $wrongBuild = $versionedCtor.Invoke([object[]]@(
+                $requiredGuid, 'Example', $otherHash, (New-Limits), $requiredEntry.Kind, '1.8.0'))
+            $client = New-Manifest @((New-ManifestEntry $own 'ServerManager' $clientHash), $wrongBuild)
             $admission = Invoke-ServiceAdmission $serviceFixture ([byte[]](Invoke-Encode $client).Payload) $false
             $reject = $admission.Decision.Rejection
+            $summary = Get-HiddenProperty $reject 'AuditPluginSummary'
+            Assert-True ($summary.Length -le 1024 -and $summary.Contains('Missing required mods (200)') -and
+                $summary.Contains('Accepted: 1.8.1, 1.8.2 / Reported: 1.8.0') -and
+                $summary.Contains('more not shown') -and -not $summary.Contains($otherHash)) 'Large webhook lost version details, bounds or privacy.'
             $key = $reject.GetType().GetProperty('PlayerMessageKey', $instanceAll).GetValue($reject, $null)
             $fields = $reject.GetType().GetProperty('PlayerMessageArguments', $instanceAll).GetValue($reject, $null)
             if ($clientHash -eq $otherHash) {

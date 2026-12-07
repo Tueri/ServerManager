@@ -4886,19 +4886,27 @@ internal static partial class ServerManagerRuntime
     {
         // Remote packets reach here only after authentication and sequence
         // advancement. The real listen host uses the same language-local path.
-        if (kind == EventDisplayCodec.OptionalCronCenterKind)
+        bool announcement = kind == ServerManagerEventKinds.ServerAnnouncement;
+        if (announcement || kind == EventDisplayCodec.OptionalCronCenterKind)
         {
-            if (ServerManagerPlugin.ShowOptionalBroadcasts?.Value == false ||
+            if ((!announcement && ServerManagerPlugin.ShowOptionalBroadcasts?.Value == false) ||
                 UnityEngine.Application.isBatchMode || MessageHud.instance == null)
             {
                 return;
             }
 
+            // Only the HUD copy gets styling. Keep admin text literal through
+            // Valheim's $ localization pass and TMP's escape/tag processing.
+            if (announcement)
+            {
+                string plain = message.Replace("\\", "\\u005C").Replace("$", "\\u0024").Replace("<", "<\u200B");
+                message = "<color=yellow><size=32>" + plain + "</size></color>";
+            }
             MessageHud.instance.ShowMessage(MessageHud.MessageType.Center, message);
             return;
         }
 
-        ServerEventOverlay.Show(kind, string.IsNullOrEmpty(key)
+        ServerEventOverlay.Show(string.IsNullOrEmpty(key)
             ? message
             : EventMessageText.Render(key, arguments, labelMask));
     }

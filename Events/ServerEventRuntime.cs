@@ -2061,7 +2061,7 @@ namespace ServerManager.Events
                 stage = AuditCode(stage, "unknown");
                 reasonCode = AuditCode(reasonCode, "connection_rejected");
                 detail = SafeCharacterAuditValue(detail, 4096);
-                pluginSummary = SafeCharacterAuditValue(pluginSummary, 1024);
+                pluginSummary = SafeCharacterAuditValue(pluginSummary, 1024, preserveLines: true);
                 Dictionary<string, string> fields = Fields(
                     "account_id", accountId, "character", characterName,
                     "category", category, "stage", stage, "reason_code", reasonCode,
@@ -2213,7 +2213,7 @@ namespace ServerManager.Events
             }
         }
 
-        private static string SafeCharacterAuditValue(string value, int maximumLength)
+        private static string SafeCharacterAuditValue(string value, int maximumLength, bool preserveLines = false)
         {
             if (string.IsNullOrEmpty(value))
             {
@@ -2224,6 +2224,11 @@ namespace ServerManager.Events
             for (int index = 0; index < value.Length && index < maximumLength; ++index)
             {
                 char character = value[index];
+                if (preserveLines && character == '\n')
+                {
+                    result.Append(character);
+                    continue;
+                }
                 UnicodeCategory category = char.GetUnicodeCategory(character);
                 if (char.IsControl(character) || char.IsSurrogate(character) ||
                     category == UnicodeCategory.Format ||
