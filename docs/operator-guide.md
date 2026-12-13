@@ -366,6 +366,69 @@ Private rejection reports group missing, disallowed and mismatched mods. **Repor
 
 A blue **Security diagnostic** means a client check was unavailable or incomplete. It is not a cheat finding and triggers no penalty. External process scanning requires Windows. For repeated assembly errors, check the affected client's BepInEx log.
 
+### Customise webhook messages
+
+To change how a message looks, add a file named after the event, such as
+`chat.shout.json`, to the `ServerManager` folder (next to `discord.yml`) or to
+`BepInEx/config`. The server never creates these files. It notices additions,
+edits and removals within a few seconds; remove the file to get the built-in
+message back. If both folders hold the same name, `ServerManager` wins.
+
+The file uses the shape of a Discord webhook message:
+
+```json
+{
+  "username": "{player}",
+  "content": "{text}"
+}
+```
+
+```json
+{
+  "embeds": [
+    {
+      "title": "{title}",
+      "description": "<t:{unix}:R>",
+      "color": "#FEE75C",
+      "footer": { "text": "My Viking server" }
+    }
+  ]
+}
+```
+
+Save the first as `chat.shout.json` and the second as `boss.killed.json`.
+
+**File names** are the event filters in the table above, such as
+`player.death.json` or `server.status.json`. To split a group, use a narrower
+name, which takes priority: `server.ready`, `server.shutdown`, `player.login`,
+`player.leave`, `raid.started`, `raid.ended`, `combat.pvp_kill`,
+`security.detection`, `security.response`, `character.save_rejected` or
+`character.validation_observed`. `player.first_join.json` also applies to first
+joins on `player.connection` routes.
+
+| Placeholder | Value |
+| --- | --- |
+| `{title}` | The built-in heading in the route's language; for shouts, the whole built-in line |
+| `{description}` | The built-in detail text, often empty |
+| `{player}` | Joins, leaves, shouts, deaths and boss kills |
+| `{target}` | Attacker or boss, for deaths and boss kills |
+| `{text}` | Shout text |
+| `{raid}`, `{coordinates}` | Raid name and verified center |
+| `{steam_id}` | Joins and leaves, only with `include_steam_id: true` |
+| `{event}`, `{timestamp}`, `{unix}` | Event name, ISO 8601 time, Unix seconds |
+
+Supported keys are `content`, `username`, `avatar_url` and `embeds` (`title`,
+`description`, `url`, `color`, `timestamp`, `author`, `footer`, `thumbnail`,
+`image`, `fields`). URLs must be literal `https` links, and `timestamp` must be
+`"{timestamp}"`. Empty fields are left out. A template applies to every route
+that receives the event. Your own wording is not translated. Anonymous routes
+keep their aliases, and templates cannot enable mentions.
+
+A rejected file is named in the server log and the last valid version (or the
+built-in message) is used. A name the server does not recognise, such as
+`player.shout.json`, is ignored. `/discordtest` previews
+`server.announcement.json`.
+
 ### Enable the bot
 
 1. Create a bot application in the [Discord Developer Portal](https://discord.com/developers/applications)

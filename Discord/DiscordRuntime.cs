@@ -295,7 +295,8 @@ internal static class DiscordRuntime
             {
                 _webhookHttp = new DiscordHttp(string.Empty, Log);
                 _botHttp = new DiscordHttp(settings.BotToken, Log);
-                _webhooks = new DiscordWebhooks(settings, _webhookHttp, Log);
+                _webhooks = new DiscordWebhooks(settings, _webhookHttp, Log,
+                    ServerManagerPlugin.MessageTemplateDirectories);
                 if (settings.BotEnabled)
                 {
                     _commands = new DiscordCommands(settings, _botHttp, Log, QueueAudit, _botStop.Token);

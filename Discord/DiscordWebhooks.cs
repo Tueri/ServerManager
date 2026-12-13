@@ -46,17 +46,47 @@ namespace ServerManager.Discord
         private readonly SemaphoreSlim _available = new SemaphoreSlim(0, 1);
         private readonly CancellationTokenSource _stop = new CancellationTokenSource();
         private Task? _runner;
+        private readonly DiscordMessageTemplates? _templates;
         private bool _accepting = true;
         private bool _disposed;
         private bool _resourcesReleased;
         private int _dropped;
 
-        public DiscordWebhooks(DiscordSettings settings, DiscordHttp http, Action<string> log)
+        public DiscordWebhooks(DiscordSettings settings, DiscordHttp http, Action<string> log,
+            params string[] templateDirectories)
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
             _http = http ?? throw new ArgumentNullException(nameof(http));
             _log = log ?? delegate { };
             _configuration = BuildConfiguration(settings, strict: false);
+            if (templateDirectories.Length > 0)
+            {
+                _templates = new DiscordMessageTemplates(SafeLog, templateDirectories);
+                RefreshTemplates();
+            }
+        }
+
+        private void RefreshTemplates()
+        {
+            try { _templates?.Refresh(); }
+            catch (Exception) { SafeLog("Discord message templates could not be refreshed."); }
+        }
+
+        // File checks stay off the game thread. Added, edited and removed
+        // templates apply without restarting the server or reloading routes.
+        private async Task WatchTemplatesAsync(CancellationToken ct, CancellationToken stop)
+        {
+            try
+            {
+                using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, stop);
+                while (true)
+                {
+                    await Task.Delay(2000, linked.Token).ConfigureAwait(false);
+                    lock (_gate) { if (!_accepting) return; }
+                    RefreshTemplates();
+                }
+            }
+            catch (OperationCanceledException) { }
         }
 
         internal void InheritRecentOperatorState(DiscordWebhooks previous)
@@ -235,6 +265,7 @@ namespace ServerManager.Discord
                     _seen.Add(value.EventId);
                     _seenOrder.Enqueue(value.EventId);
                     while (_seenOrder.Count > DedupeCapacity) _seen.Remove(_seenOrder.Dequeue());
+                    JObject? template = _templates?.Find(TemplateNames(value, eventFilter));
                     foreach (Route route in matches)
                     {
                         JObject payload = new JObject
@@ -255,6 +286,7 @@ namespace ServerManager.Discord
                         else payload["embeds"] = BuildEmbedsLocked(value, route.AnonymousPrefix, route.Language, route.IncludeSteamId);
                         if (route.Username.Length > 0) payload["username"] = route.Username;
                         if (route.AvatarUrl.Length > 0) payload["avatar_url"] = route.AvatarUrl;
+                        if (template != null) ApplyTemplateLocked(payload, template, value, route);
                         _queue.Enqueue(new Delivery(route.Url, payload, configuration));
                         count++;
                     }
@@ -303,7 +335,13 @@ namespace ServerManager.Discord
             lock (_gate)
             {
                 if (_disposed) throw new ObjectDisposedException(nameof(DiscordWebhooks));
-                return _runner ?? (_runner = Task.Run(() => DrainAsync(ct)));
+                if (_runner == null)
+                {
+                    _runner = Task.Run(() => DrainAsync(ct));
+                    CancellationToken stop = _stop.Token;
+                    if (_templates != null) _ = Task.Run(() => WatchTemplatesAsync(ct, stop));
+                }
+                return _runner;
             }
         }
 
@@ -436,6 +474,11 @@ namespace ServerManager.Discord
             return Limit(Redact(content, privateValues), 2000);
         }
 
+        // The unescaped counterpart, for a templated webhook display name.
+        private static string RedactPrivateValues(ServerManagerEvent value, string content) =>
+            Redact(content, value.Fields.Where(field => !MayRelay(field.Key, false))
+                .Select(field => Clean(field.Value)).Where(text => text.Length >= 4).Take(64).ToArray());
+
         private string AnonymousPlayerLocked(ServerManagerActor? actor, string prefix)
         {
             string account = actor?.PlayerAccountId ?? string.Empty;
@@ -449,6 +492,99 @@ namespace ServerManager.Discord
                 _anonymousAccounts.Add(account, number);
             }
             return prefix + " " + number.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private string StoryTargetLocked(ServerManagerEvent value, string prefix)
+        {
+            string other = EventMessageText.OtherName(value);
+            if (prefix.Length == 0) return other;
+            string cause = Field(value, "cause", 64);
+            // Player attribution takes precedence over a conflicting
+            // creature/boss label. Never infer an account from a name.
+            bool otherIsPlayer = value.Kind == "combat.pvp_kill" ||
+                cause == "pvp" || cause == "playerhit" ||
+                string.Equals(value.Target?.Kind, "player", StringComparison.OrdinalIgnoreCase) ||
+                !string.IsNullOrEmpty(value.Target?.PlayerAccountId);
+            if (otherIsPlayer) return DisplayPlayerLocked(value.Target, prefix, string.Empty);
+            return value.Kind != "boss.killed" && cause != "creature" &&
+                cause != "enemyhit" && cause != "boss" ? string.Empty : other;
+        }
+
+        // Most specific file name first, e.g. player.first_join, player.login, player.connection.
+        private static IEnumerable<string> TemplateNames(ServerManagerEvent value, string filter)
+        {
+            if (IsFirstJoinLogin(value)) yield return "player.first_join";
+            // A cron result shares command.executed's kind but not its layout.
+            if (filter != "cron.executed") yield return value.Kind;
+            yield return filter;
+        }
+
+        private void ApplyTemplateLocked(JObject payload, JObject template, ServerManagerEvent value, Route route)
+        {
+            JArray? builtIn = payload["embeds"] as JArray;
+            JObject? primary = builtIn?[0] as JObject;
+            bool anonymous = route.AnonymousPrefix.Length != 0;
+            bool raid = value.Kind == "raid.started" || value.Kind == "raid.ended";
+            bool shout = value.Kind == "chat.shout" || value.Kind == "discord.shout";
+            bool story = value.Kind == "player.death" || value.Kind == "combat.pvp_kill" || value.Kind == "boss.killed";
+            bool connection = value.Kind == "player.login" || value.Kind == "player.leave";
+
+            // Names are offered for gameplay events only. Operator cards have
+            // their own identity rules, which {title} and {description} keep.
+            string player = string.Empty, target = string.Empty;
+            if (story)
+            {
+                string known = EventMessageText.PlayerName(value);
+                if (known.Length > 0)
+                    player = anonymous ? DisplayPlayerLocked(value.Actor, route.AnonymousPrefix, string.Empty) : known;
+                target = StoryTargetLocked(value, route.AnonymousPrefix);
+            }
+            else if (shout || connection)
+                player = DisplayPlayerLocked(value.Actor, route.AnonymousPrefix, Field(value, "player_name", 96));
+
+            Dictionary<string, string> plain = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["player"] = player,
+                ["target"] = target,
+                ["text"] = shout && value.Fields.TryGetValue("text", out string? text) ? text ?? string.Empty : string.Empty,
+                ["raid"] = raid ? Field(value, "raid", 96) : string.Empty
+            };
+            Dictionary<string, string> markdown = plain.ToDictionary(entry => entry.Key,
+                entry => RedactPrivateText(value, SafeText(entry.Value, 2000)), StringComparer.Ordinal);
+            foreach (string key in plain.Keys.ToArray())
+                plain[key] = RedactPrivateValues(value, OneLine(plain[key], 2000));
+
+            // The built-in text is already localized, escaped, redacted and anonymized.
+            markdown["title"] = shout ? (string?)payload["content"] ?? string.Empty
+                : (string?)primary?["title"] ?? string.Empty;
+            markdown["description"] = (string?)primary?["description"] ?? string.Empty;
+            markdown["event"] = value.Kind;
+            markdown["coordinates"] = HasVerifiedRaidCoordinates(value) ? value.Fields["raid_coordinates"] : string.Empty;
+            markdown["steam_id"] = route.IncludeSteamId && !anonymous && connection
+                ? VerifiedPlayerSteamId(value.Actor) : string.Empty;
+            DateTime occurred = value.OccurredAtUtc.ToUniversalTime();
+            markdown["timestamp"] = occurred.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+            markdown["unix"] = new DateTimeOffset(occurred).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+            foreach (string key in new[] { "event", "coordinates", "steam_id", "timestamp", "unix" })
+                plain[key] = markdown[key];
+            plain["title"] = plain["description"] = string.Empty;
+
+            JObject? custom = DiscordMessageTemplates.Render(template, markdown, plain,
+                (int?)primary?["color"] ?? ColorFor(value.Kind));
+            if (custom == null) return;
+            // Keep the separate "character save pending" warning beside a custom card.
+            if (builtIn != null && builtIn.Count > 1)
+            {
+                JArray cards = custom["embeds"] as JArray ?? new JArray();
+                if (cards.Count < 10) cards.Add(builtIn[1].DeepClone());
+                custom["embeds"] = cards;
+            }
+            payload.Remove("content");
+            payload.Remove("embeds");
+            payload.Remove("flags");
+            // allowed_mentions is never templatable, so a layout cannot ping anyone.
+            foreach (JProperty property in custom.Properties()) payload[property.Name] = property.Value.DeepClone();
+            if (custom["embeds"] == null) payload["flags"] = 4;
         }
 
         private JArray BuildEmbedsLocked(ServerManagerEvent value, string prefix, string language, bool includeSteamId)
@@ -475,22 +611,7 @@ namespace ServerManager.Discord
                     // Choose the same EventId-bound template as the game, with
                     // identity projection BEFORE formatting on anonymous routes.
                     string storyPlayer = anonymous ? player : EventMessageText.PlayerName(value);
-                    string storyOther = EventMessageText.OtherName(value);
-                    if (anonymous)
-                    {
-                        string cause = Field(value, "cause", 64);
-                        // Player attribution takes precedence over a conflicting
-                        // creature/boss label. Never infer an account from a name.
-                        bool otherIsPlayer = value.Kind == "combat.pvp_kill" ||
-                            cause == "pvp" || cause == "playerhit" ||
-                            string.Equals(value.Target?.Kind, "player", StringComparison.OrdinalIgnoreCase) ||
-                            !string.IsNullOrEmpty(value.Target?.PlayerAccountId);
-                        if (otherIsPlayer)
-                            storyOther = DisplayPlayerLocked(value.Target, prefix, string.Empty);
-                        else if (value.Kind != "boss.killed" && cause != "creature" &&
-                            cause != "enemyhit" && cause != "boss")
-                            storyOther = string.Empty;
-                    }
+                    string storyOther = StoryTargetLocked(value, prefix);
                     if (!EventMessageText.TryFormat(value, storyPlayer, storyOther, language, out title))
                         title = "Server event";
                     break;

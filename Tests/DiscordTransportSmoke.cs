@@ -75,6 +75,7 @@ internal static class DiscordTransportSmoke
         await PartialCharacterSaveWarnings();
         await PlainShoutContent();
         await DiscordShoutRoutes();
+        await MessageTemplates();
         await AnonymousRouteProjection();
         await SimplifiedCommandPrivacy();
         await AnonymousAliasLifetimeAndBounds();
@@ -2808,6 +2809,98 @@ internal static class DiscordTransportSmoke
         "security.detection" or "security.response" => "security.alert",
         _ => kind
     };
+
+    private static async Task MessageTemplates()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "sm-templates-" + Guid.NewGuid().ToString("N"));
+        string first = Path.Combine(root, "data"), second = Path.Combine(root, "config");
+        Directory.CreateDirectory(first);
+        Directory.CreateDirectory(second);
+        try
+        {
+            void Put(string directory, string name, string json) =>
+                File.WriteAllText(Path.Combine(directory, name + ".json"), json);
+            List<string> log = new List<string>();
+            DiscordMessageTemplates templates = new DiscordMessageTemplates(log.Add, first, second);
+            JObject? Find(string name) => templates.Find(new[] { name });
+
+            templates.Refresh();
+            Check(Find("chat.shout") == null && log.Count == 0 && Directory.GetFileSystemEntries(first).Length == 0 &&
+                Directory.GetFileSystemEntries(second).Length == 0, "No templates: silent, and nothing is created.");
+            Put(second, "chat.shout", "{\"content\":\"config\"}");
+            templates.Refresh();
+            Check((string?)Find("chat.shout")?["content"] == "config", "A file added later is picked up.");
+            Put(first, "chat.shout", "{\"content\":\"data\"}");
+            templates.Refresh();
+            Check((string?)Find("chat.shout")?["content"] == "data", "The data folder wins over the config folder.");
+            foreach (string invalid in new[]
+            {
+                "{", "{}", "{\"content\":\"{secret}\"}", "{\"content\":1}", "{\"allowed_mentions\":{}}",
+                "{\"content\":\"a\"} extra", "{\"content\":\"a\",\"content\":\"b\"}",
+                "{\"embeds\":[{\"url\":\"http://example.com\"}]}", "{\"embeds\":[{\"color\":\"red\"}]}"
+            })
+            {
+                Put(first, "chat.shout", invalid);
+                templates.Refresh();
+                Check((string?)Find("chat.shout")?["content"] == "data", "An invalid edit keeps the last layout: " + invalid);
+            }
+            File.Delete(Path.Combine(first, "chat.shout.json"));
+            File.Delete(Path.Combine(second, "chat.shout.json"));
+            templates.Refresh();
+            Check(Find("chat.shout") == null, "Removing the files restores the built-in message.");
+
+            Put(first, "chat.shout",
+                "{\"username\":\"{player}\",\"content\":\"{text}\"}");
+            Put(first, "player.connection",
+                "{\"embeds\":[{\"title\":\"{title}\",\"description\":\"id={steam_id}\",\"color\":\"#112233\"}]}");
+            Put(first, "player.first_join", "{\"content\":\"New: {player} <t:{unix}:R>\"}");
+            const string steam = "76561198000000001";
+            ServerManagerEvent Player(string kind, string name)
+            {
+                ServerManagerEvent value = Event(kind);
+                value.Actor = new ServerManagerActor("p", name, "player") { PlayerAccountId = "steamworks:" + steam };
+                value.Fields["player_name"] = name;
+                return value;
+            }
+            ServerManagerEvent shout = Player("chat.shout", "Bob_1");
+            shout.Fields["text"] = "hi @everyone {steam_id}";
+            ServerManagerEvent firstJoin = Player("player.login", "Newcomer");
+            firstJoin.Fields["first_join"] = "true";
+            ServerManagerEvent leave = Player("player.leave", "Bob_1");
+
+            DiscordSettings settings = Settings("chat.shout", "player.connection");
+            settings.WebhookRoutes.Add(new DiscordWebhookRoute
+            {
+                Name = "Anonymous", Url = ReloadedWebhook, AnonymousPrefix = "Guest", IncludeSteamId = true,
+                Events = new HashSet<string>(settings.WebhookRoutes[0].Events)
+            });
+            using (FakeHandler handler = new FakeHandler())
+            using (DiscordHttp http = new DiscordHttp("", delegate { }, handler))
+            using (DiscordWebhooks webhooks = new DiscordWebhooks(settings, http, delegate { }, first, second))
+            {
+                Check(webhooks.Enqueue(shout) && webhooks.Enqueue(firstJoin) && webhooks.Enqueue(leave), "Templated events queue.");
+                Task running = webhooks.RunAsync(CancellationToken.None);
+                await webhooks.StopAsync(TimeSpan.FromSeconds(3));
+                await running;
+                JObject[] sent = handler.Requests.Select(request => JObject.Parse(request.Body!)).ToArray();
+                Check(sent.Length == 6, "Every route still receives every event.");
+                Check((string?)sent[0]["username"] == "Bob_1", "The display name is not markdown-escaped.");
+                string content = (string)sent[0]["content"]!;
+                Check(content.Contains("{steam\\_id}") && !content.Contains("@everyone") && !content.Contains(steam),
+                    "Chat text is escaped and never re-expanded.");
+                Check(((JArray)sent[0]["allowed_mentions"]!["parse"]!).Count == 0 && (int?)sent[0]["flags"] == 4,
+                    "Mention and link-preview protection remain.");
+                Check((string?)sent[1]["username"] == "Guest 1" && !sent[1].ToString().Contains("Bob"),
+                    "Anonymous routes stay anonymous.");
+                Check(((string)sent[2]["content"]!).StartsWith("New: Newcomer <t:"), "The narrowest file wins.");
+                Check((string?)sent[4]["embeds"]![0]!["description"] == "id=" &&
+                    (int?)sent[4]["embeds"]![0]!["color"] == 0x112233, "Steam ID stays hidden unless the route opts in.");
+                Check(!sent[5].ToString().Contains(steam) && !sent[5].ToString().Contains("Bob"),
+                    "Anonymity overrides include_steam_id.");
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
 
     private static DiscordSettings Settings(params string[] events) => new DiscordSettings
     {

@@ -975,6 +975,7 @@ namespace ServerManager
     internal static class ServerManagerPlugin
     {
         internal static string DataRoot = string.Empty;
+        internal static string[] MessageTemplateDirectories => new[] { DataRoot };
         internal static readonly FakeLog Log = new();
     }
     internal sealed class FakeLog
@@ -1044,7 +1045,8 @@ namespace ServerManager.Discord
         internal ServerManagerEvent? LastEvent;
         internal int ReloadCalls, Queued, DrainCalls, InheritCalls;
         internal DiscordWebhooks? InheritedFrom;
-        internal DiscordWebhooks(DiscordSettings settings, DiscordHttp http, Action<string> log)
+        internal DiscordWebhooks(DiscordSettings settings, DiscordHttp http, Action<string> log,
+            params string[] templateDirectories)
         { Settings = settings; All.Add(this); }
         internal void InheritRecentOperatorState(DiscordWebhooks previous)
         { ++InheritCalls; InheritedFrom = previous; }

@@ -33,6 +33,8 @@ public sealed class ServerManagerPlugin : BaseUnityPlugin
 
     internal static string DataRoot => ServerDataRoot.ActivePath;
     internal static string CharacterRoot => Path.Combine(DataRoot, "characters");
+    // Optional <event>.json Discord layouts. The first directory wins.
+    internal static string[] MessageTemplateDirectories => new[] { DataRoot, BepInEx.Paths.ConfigPath };
 
     private readonly Harmony _harmony = new(ModGuid);
     private bool _shuttingDown;
